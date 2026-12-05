@@ -55,8 +55,8 @@ You need OpenCode 2.0.24 or newer (Desktop: 2.2.0 or newer) and a signed-in [Git
 
 Detection is strict. It would rather miss a link than show one the chat didn't produce.
 
-- **Pull requests** the chat created with `gh pr create`, acted on (`merge`, `close`, `ready`, `reopen`, `edit`, `comment`, `review`, `checkout`) or watched with `gh pr checks` or `gh pr view --json`, plus PR links you paste.
-- **Linear issues** you ask the chat to work on, and issues it created, updated or started. Mentions, searches and comments don't count. **Link issue to this chat** in the command palette adds one by hand.
+- **Pull requests** the chat or its subagents created with `gh pr create` or acted on (`merge`, `close`, `ready`, `reopen`, `edit`, `comment`, `review`, `checkout`), PRs the chat itself watched with `gh pr checks` or a `gh pr view --json` status read, plus PR links you paste. A subagent only looking up a PR doesn't add it.
+- **Linear issues** you ask the chat to work on, and issues it created, updated or started. Mentions, searches, comments and issues you tell it to stay clear of don't count. **Link issue to this chat** in the command palette adds one by hand.
 - **Local pages**: `localhost`, `127.x`, `[::1]` and `*.localhost` URLs the agent wrote in a reply, and dev servers it started.
 
 Hover a row and click `×` to hide it in this chat. **Restore hidden links** in the command palette brings them back. Desktop shows links as chips in the chat's title row; `+N` opens the full list.
