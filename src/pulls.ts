@@ -22,7 +22,7 @@ export function createsPull(command: string) {
 
 export type PullTarget = { readonly number?: number; readonly host?: string; readonly owner?: string; readonly repo?: string }
 export type Locate = (directory: string) => { readonly host: string; readonly owner: string; readonly repo: string } | undefined
-export type Place = { readonly cwd?: string; readonly locate?: Locate }
+export type Place = { readonly cwd?: string; readonly locate?: Locate; readonly child?: boolean }
 
 type Verb = "create" | "merge" | "close" | "ready" | "reopen" | "edit" | "comment" | "review" | "checkout" | "view" | "checks"
 type PullCommand = { verb: Verb; target: PullTarget; args: readonly (string | undefined)[]; json?: string; help: boolean; at: number; stage: number; statement: Statement; cwd?: string; visible: boolean }
@@ -155,7 +155,7 @@ export function pullsWorked(command: string, created: number, place: Place = {})
   const uses = pulls.flatMap((pull) => {
     if (pull.help || pull.statement.binding) return []
     const work = WORK.has(pull.verb)
-    if (!work && !monitoring(pull)) return []
+    if (!work && (place.child || !monitoring(pull))) return []
     const target = resolveTarget(pull.target, pull.cwd, place.locate)
     return target ? [{ target, work }] : []
   })

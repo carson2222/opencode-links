@@ -132,6 +132,12 @@ describe("explicit root-user targets", () => {
     expect(issuesInUser("Start work on the Linear issue IDs or links and any extra notes below.\n\nSee WEB-1286 for an example", 1, OPTIONS)).toEqual([])
   })
 
+  test("tickets after an exclusion in the same sentence never count", () => {
+    const text = "WEB-1 WEB-2 Upload speed: one pass on the core path (drop layers added since WEB-9). Stay clear of my in-progress work: WEB-3 receipt, WEB-4 contest; and Sam's WEB-5. If you need their code, name it instead of touching it."
+    expect(identifiers(issuesInUser(text, 1, OPTIONS))).toEqual(["WEB-1", "WEB-2"])
+    expect(identifiers(issuesInUser("Fix WEB-1 without touching WEB-2! Fix WEB-3 too.", 1, OPTIONS))).toEqual(["WEB-1", "WEB-3"])
+  })
+
   test("a single ticket that opens a direct instruction is requested", () => {
     expect(identifiers(issuesInUser("while i am away, WEB-2529 is a broad sample issue, i'll leave the approach to you. You'll present the layout when i return. Allow enough time for research and implementation.", 1, OPTIONS))).toEqual(["WEB-2529"])
     expect(identifiers(issuesInUser("WEB-2529, we hid the caption but there are no labels on the gallery. Why did that happen. Could the shared layout be too strict for featured images?", 1, OPTIONS))).toEqual(["WEB-2529"])

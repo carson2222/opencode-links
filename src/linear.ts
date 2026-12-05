@@ -13,6 +13,7 @@ const TEAM = /^[a-z][a-z0-9]{0,31}$/i
 const IDENTIFIER = /^[a-z][a-z0-9]{0,31}-[1-9]\d{0,14}$/i
 const UUID = /^[\da-f]{8}-[\da-f]{4}-[\da-f]{4}-[\da-f]{4}-[\da-f]{12}$/i
 const CANDIDATE = /https:\/\/linear\.app\/[^\s`'"<>]+|(?<![\w/-])[a-z][a-z0-9]{0,31}-[1-9]\d{0,14}(?![\w/-])/gi
+const EXCLUDED = /\b(?:stay(?:ing)? (?:clear|away) (?:of|from)|steer(?:ing)? clear of|(?:don['’]?t|not|never|without|avoid(?:ing)?) touch(?:ing)?|leave\b.*\balone)\b/i
 const QUERY = `query SidebarIssues($ids: [ID!]!, $first: Int!, $after: String) {
   organization { id urlKey }
   issues(first: $first, after: $after, includeArchived: true, filter: { id: { in: $ids } }) {
@@ -110,12 +111,21 @@ export function issuesInUser(text: string, created: number, options: LinearOptio
     const chosen = explicit || onlyTargets ? targets : intent ? leadingIn(line) : addressedIn(line)
     if (!chosen.length && !explicit && !onlyTargets && !intent) continue
     if (!targets.length && !/\b(?:issues?|tickets?|targets?|tasks?)\b/i.test(line)) intent = false
+    const excluded = excludedIn(line)
     for (const target of chosen) {
+      if (excluded.has(target)) continue
       const foundIssue = issueIn(target, created, options, true)
       if (foundIssue) found.push(foundIssue)
     }
   }
   return mergeIssues([], found)
+}
+
+function excludedIn(line: string): Set<string> {
+  return new Set(line.split(/(?<=(?<!\b(?:e\.g|i\.e|esp|etc|incl|cf|vs))[.?!])\s+/i).flatMap((sentence) => {
+    const match = EXCLUDED.exec(sentence.replace(CANDIDATE, (candidate) => " ".repeat(candidate.length)))
+    return match ? [...sentence.slice(match.index).matchAll(CANDIDATE)].map(([candidate]) => trimTarget(candidate)) : []
+  }))
 }
 
 function leadingIn(line: string): string[] {

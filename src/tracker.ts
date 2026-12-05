@@ -65,7 +65,7 @@ export function createTracker<Reference = never>(
 
   function placeOf(session: SessionInfo, workdir?: unknown): Place {
     const directory = session.location?.directory
-    return { cwd: typeof workdir === "string" && workdir ? moveTo(directory, workdir) : directory, locate: repoAt }
+    return { cwd: typeof workdir === "string" && workdir ? moveTo(directory, workdir) : directory, locate: repoAt, child: Boolean(session.parentID) }
   }
 
   function retry(sessionID: string) {

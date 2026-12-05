@@ -841,7 +841,7 @@ const shell = (command, text, exit = 0, created = 210) => ({
 })
 const banner = "  -> https://web-1.shop.localhost\n- Local:         http://localhost:4795\n"
 
-test("history adds worked and monitored PRs, root server banners and root-user PR links", async () => {
+test("history adds worked PRs, root-monitored PRs, root server banners and root-user PR links", async () => {
   const root = session("root", 400)
   const child = session("child", 400, "root")
   const f = fixture([root, child], {
@@ -852,13 +852,18 @@ test("history adds worked and monitored PRs, root server banners and root-user P
     ],
     child: [
       { type: "user", time: { created: 150 }, text: "brief mentions https://github.com/acme/web/pull/1" },
-      message(200, 300, [shell("gh pr merge 32 -R acme/components --squash", ""), shell("tail /tmp/child.log", "- Local:   http://localhost:5000")]),
+      message(200, 300, [
+        shell("gh pr create --fill", "https://github.com/acme/web/pull/40"),
+        shell("gh pr merge 32 -R acme/components --squash", ""),
+        shell("gh pr checks 41 -R acme/web; gh pr view 42 -R acme/web --json reviews", ""),
+        shell("tail /tmp/child.log", "- Local:   http://localhost:5000"),
+      ]),
     ],
   })
   try {
     expect(await f.tracker.scan("root")).toBe(true)
     expect(f.tracker.pulls("root").map((pull) => pull.key).sort()).toEqual([
-      "github.com/acme/backend#733", "github.com/acme/backend#867", "github.com/acme/components#32",
+      "github.com/acme/backend#733", "github.com/acme/backend#867", "github.com/acme/components#32", "github.com/acme/web#40",
     ])
     expect(f.tracker.pages("root").map((page) => page.url)).toEqual(["https://web-1.shop.localhost", "http://localhost:4795"])
   } finally { f.tracker.dispose() }
@@ -890,7 +895,7 @@ test("widened detectors backfill settled chats once and keep dismissals", async 
   } finally { f.tracker.dispose() }
 })
 
-test("live work, monitoring, banners and pasted PRs persist in the root chat", async () => {
+test("live work, root monitoring, banners and pasted PRs persist in the root chat", async () => {
   const f = fixture([session("root", 400), session("child", 400, "root")], {})
   const run = (id, sessionID, name, input, text, exit = 0) => {
     f.emit("session.tool.input.started", { data: { id, sessionID, name } })
@@ -898,7 +903,8 @@ test("live work, monitoring, banners and pasted PRs persist in the root chat", a
     f.emit("session.tool.success", { data: { id, sessionID, metadata: { exit }, content: [{ type: "text", text }] } })
   }
   try {
-    run("a", "child", "shell", { command: "gh pr checks 9 -R acme/web" }, "build pass", 8)
+    run("a", "child", "shell", { command: "gh pr checks 8 -R acme/web" }, "build pass", 8)
+    run("e", "root", "shell", { command: "gh pr checks 9 -R acme/web" }, "build pass", 8)
     run("b", "child", "shell", { command: "tail /tmp/child.log" }, "- Local:   http://localhost:5000")
     run("s", "root", "shell", { command: "pnpm dev > /tmp/dev.log 2>&1 &" }, "")
     run("o", "root", "read", { path: "/tmp/other.log" }, "1: - Local:   http://localhost:4001")
@@ -955,7 +961,7 @@ test("failed live shell calls that ran record issued PR work in the root chat bu
     fail("c", "gh pr view 9 -R acme/web --json statusCheckRollup", "{}")
     fail("d", "gh pr merge 33 -R acme/components --squash", "", false)
     for (let index = 0; index < 20; index++) await Bun.sleep(0)
-    expect(f.tracker.pulls("root").map((pull) => pull.key).sort()).toEqual(["github.com/acme/components#32", "github.com/acme/web#9"])
+    expect(f.tracker.pulls("root").map((pull) => pull.key).sort()).toEqual(["github.com/acme/components#32"])
     expect(f.calls).toEqual([])
   } finally { f.tracker.dispose() }
 })
