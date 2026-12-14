@@ -2,6 +2,7 @@ import { afterEach, beforeEach, expect, test } from "bun:test"
 import { chmodSync, mkdtempSync, rmSync, writeFileSync } from "node:fs"
 import { tmpdir } from "node:os"
 import path from "node:path"
+import { viewOf } from "../src/desktop/view.ts"
 import { fetchStatuses, parse } from "../src/github.ts"
 import { createIssues } from "../src/issues.ts"
 import { createHidden } from "../src/hidden.ts"
@@ -378,6 +379,26 @@ test("Linear: a read that starts after the command but before its success is fol
     await issues.refresh(issues.issues("root"), signal())
     expect(loads).toBe(2)
   } finally { tracker.dispose(); issues.dispose() }
+})
+
+test("TUI and Desktop rank work within requests and follow-ups before collapsing the list", async () => {
+  const linear = { workspace: "acme", teams: ["WEB"] }
+  const c = context()
+  const links = createLinks(tuiHost(c), { linear })
+  try {
+    const states = ["started", "unstarted", "completed", "started", "started", "backlog", "canceled"]
+    const items = states.map((_, i) => issueIn(`WEB-${i + 1}`, i + 1, linear, i < 3))
+    await links.issues.extension.save("root", items)
+    const key = links.rowsKey("root")
+    items.forEach((item, index) => {
+      c.shared.get("linear").byKey[item.key] = { ...item, previousIdentifiers: [], state: { type: states[index] }, checked: clock }
+    })
+    const ids = (rows) => rows.map((row) => row.identifier)
+    const order = ["WEB-1", "WEB-2", "WEB-3", "WEB-5", "WEB-4", "WEB-6", "WEB-7"]
+    expect(ids(links.shownIssues("root", false))).toEqual(order.slice(0, 5))
+    expect(ids(viewOf(links, "root").issues)).toEqual(order)
+    expect(links.rowsKey("root")).toBe(key)
+  } finally { links.dispose() }
 })
 
 test("Linear active rows follow refresh below 60 seconds", async () => {

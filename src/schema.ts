@@ -9,6 +9,7 @@ export const Problem = Schema.Literals(["missing", "signed-out", "workspace", "r
 
 export const Pull = Draft({
   key: Schema.String,
+  reviewed: Schema.optional(Schema.Boolean),
   url: Schema.String,
   host: Schema.String,
   owner: Schema.String,
@@ -55,6 +56,7 @@ export const Known = Draft({
 
 export const Issue = Draft({
   key: Schema.String,
+  reviewed: Schema.optional(Schema.Boolean),
   id: Schema.optional(Schema.String),
   workspace: Schema.String,
   identifier: Schema.String,

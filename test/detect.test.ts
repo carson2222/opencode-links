@@ -4,7 +4,7 @@ import { tmpdir } from "node:os"
 import { join } from "node:path"
 import { homedir } from "node:os"
 import { bannersIn, serverLogs } from "../src/pages.ts"
-import { pullChanges, pullsFromTool, pullsInUser, type Locate } from "../src/pulls.ts"
+import { legacyPullsInUser, pullChanges, pullsFromTool, pullsInUser, type Locate } from "../src/pulls.ts"
 import { parseRemote, remoteOf, repoAt } from "../src/remote.ts"
 import { pureFilter } from "../src/shell.ts"
 
@@ -26,7 +26,6 @@ describe("PRs this chat worked on or monitored", () => {
     ["gh pr checkout 464 -R acme/frontend && git push", "github.com/acme/frontend#464"],
     ["R=acme/backend; gh pr merge 1011 --repo $R --squash", "github.com/acme/backend#1011"],
 
-    ["gh pr view 725 -R acme/backend --json isDraft,mergeable,reviewDecision,statusCheckRollup --jq '.reviewDecision'", "github.com/acme/backend#725"],
     ["gh pr view 134 -R acme/docs --json body -q .body | sed 's/a/b/' | gh pr edit 134 -R acme/docs --body-file -", "github.com/acme/docs#134"],
   ])("%s", (command, key) => expect(keys(command)).toEqual([key]))
 
@@ -35,9 +34,8 @@ describe("PRs this chat worked on or monitored", () => {
   })
 
   test("bare numbers use the git remote of the directory each statement runs in", () => {
-    const command = "cd /dev/shop-backend && gh pr view 1158 --json state,mergeStateStatus; cd ../shop-frontend && gh pr view 460 --json mergeStateStatus"
-    const shown = '{"mergeStateStatus":"CLEAN","state":"OPEN"}\n{"mergeStateStatus":"BLOCKED"}\n'
-    expect(keys(command, shown)).toEqual(["github.com/acme/backend#1158", "github.com/acme/frontend#460"])
+    const command = "cd /dev/shop-backend && gh pr checks 1158; cd ../shop-frontend && gh pr checks 460"
+    expect(keys(command)).toEqual(["github.com/acme/backend#1158", "github.com/acme/frontend#460"])
     expect(keys("gh pr checks 374 2>&1 | head -20", "Some checks are still pending\n", 8, "/dev/shop-frontend")).toEqual(["github.com/acme/frontend#374"])
     expect(keys("gh pr checks 374", "", 0, "/somewhere/else")).toEqual([])
     expect(keys("gh pr checks 374")).toEqual([])
@@ -47,6 +45,9 @@ describe("PRs this chat worked on or monitored", () => {
   test.each([
     ["gh pr list -R acme/web --state open --json number,statusCheckRollup"],
     ["gh pr view 724 -R acme/web --json title,body,files"],
+    ["gh pr view 725 -R acme/backend --json isDraft,mergeable,reviewDecision,statusCheckRollup --jq '.reviewDecision'"],
+    ["gh pr view 295 --repo acme/frontend --json title,reviews,comments"],
+    ["gh pr view 296 --repo acme/frontend --json latestReviews,reviewRequests -q ."],
     ["gh pr view 302 --repo acme/frontend --json url,state,statusCheckRollup,commits > /tmp/snapshot.json"],
     ["for n in 287 298 302; do gh pr checks $n -R acme/frontend; done"],
     ["gh pr checks 1 -R a/b; gh pr checks 2 -R a/b; gh pr checks 3 -R a/b; gh pr checks 4 -R a/b"],
@@ -82,7 +83,7 @@ describe("PRs this chat worked on or monitored", () => {
 
   test("monitoring routed to a file by an enclosing group is not monitoring", () => {
     expect(keys("{ gh pr checks 42 -R acme/web; } > snapshot.json")).toEqual([])
-    expect(keys("( gh pr view 42 -R acme/web --json reviews ) > /tmp/x.json")).toEqual([])
+    expect(keys("( gh pr checks 42 -R acme/web ) > /tmp/x.json")).toEqual([])
     expect(keys("{ gh pr checks 42 -R acme/web; } 2>&1")).toEqual(["github.com/acme/web#42"])
   })
 
@@ -92,14 +93,15 @@ describe("PRs this chat worked on or monitored", () => {
     expect(keys("false && gh pr merge 42 -R acme/web; true")).toEqual(["github.com/acme/web#42"])
     expect(keys("true || gh pr merge 5 -R acme/web")).toEqual(["github.com/acme/web#5"])
     expect(keys("gh pr merge 5 -R acme/web &")).toEqual(["github.com/acme/web#5"])
-    expect(keys("gh pr view 999 -R acme/web --json statusCheckRollup; echo done", "GraphQL: Could not resolve to a PullRequest with the number of 999.\ndone")).toEqual(["github.com/acme/web#999"])
+    expect(keys("gh pr checks 999 -R acme/web; echo done", "GraphQL: Could not resolve to a PullRequest with the number of 999.\ndone")).toEqual(["github.com/acme/web#999"])
     expect(keys("(cd /dev/shop-frontend && gh pr checkout 12); gh pr checks 13", "", 0, "/dev/shop-backend")).toEqual(["github.com/acme/frontend#12", "github.com/acme/backend#13"])
     expect(keys("{ cd /dev/shop-frontend; }; gh pr ready 14", "", 0, "/dev/shop-backend")).toEqual(["github.com/acme/frontend#14"])
   })
 
-  test("specific review reads are monitoring", () => {
-    expect(keys("gh pr view 295 --repo acme/frontend --json title,reviews,comments")).toEqual(["github.com/acme/frontend#295"])
-    expect(keys("gh pr view 296 --repo acme/frontend --json latestReviews,reviewRequests -q .")).toEqual(["github.com/acme/frontend#296"])
+  test("only checks count toward the bulk limit, and work always counts", () => {
+    const checks = "gh pr checks 1 -R a/b; gh pr checks 2 -R a/b; gh pr checks 3 -R a/b"
+    expect(keys(`${checks}; gh pr view 4 -R a/b --json mergeStateStatus`)).toEqual(["github.com/a/b#1", "github.com/a/b#2", "github.com/a/b#3"])
+    expect(keys(`${checks}; gh pr checks 4 -R a/b; gh pr checkout 5 -R a/b`)).toEqual(["github.com/a/b#5"])
   })
 
   test("home-relative directories resolve to that repository or to nothing", () => {
@@ -134,6 +136,25 @@ describe("status invalidation shares the parser", () => {
 })
 
 describe("PRs the user pastes", () => {
+  const url = "https://github.com/acme/web/pull/"
+
+  test("keeps direct lists and a single annotated link", () => {
+    const text = `${url}1\n- ${url}2\n3. ${url}3 — check this`
+    expect(pullsInUser(text, 5).map((pull) => pull.number)).toEqual([1, 2, 3])
+  })
+
+  test("drops annotated inventory entries but keeps direct links beside them", () => {
+    const text = `Review ${url}1\n${url}2 — deployed\n- ${url}3 — merged\n4. ${url}4/checks — queued\n- ${url}5`
+    expect(pullsInUser(text, 5).map((pull) => pull.number)).toEqual([1, 5])
+    expect(legacyPullsInUser(text, 5).map((pull) => pull.number)).toEqual([1, 2, 3, 4, 5])
+  })
+
+  test("only the prompt counts outside pasted tool output", () => {
+    const text = `Review ${url}1\n<tool_output>${url}2</tool_output>`
+    expect(pullsInUser(text, 5).map((pull) => pull.number)).toEqual([1])
+    expect(legacyPullsInUser(text, 5).map((pull) => pull.number)).toEqual([1, 2])
+  })
+
   test("reads canonical PR URLs including deep links", () => {
     const text = "why did this build pause?\n\nhttps://github.com/Acme/Backend/pull/867\nand https://github.com/acme/backend/pull/873/checks"
     expect(pullsInUser(text, 5).map((pull) => [pull.key, pull.url])).toEqual([

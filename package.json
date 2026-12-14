@@ -1,6 +1,6 @@
 {
   "name": "opencode-links",
-  "version": "0.1.2",
+  "version": "0.1.3",
   "description": "The pull requests, Linear issues and local pages each OpenCode chat produced, in the sidebar and in OpenCode Desktop",
   "type": "module",
   "license": "MIT",

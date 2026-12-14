@@ -4,6 +4,8 @@ import { mkdirSync, mkdtempSync, readFileSync, rmSync, statSync, writeFileSync }
 import { tmpdir } from "node:os"
 import path from "node:path"
 import { createLinks } from "../src/links.ts"
+import { issueIn } from "../src/linear.ts"
+import { pullsIn } from "../src/pulls.ts"
 import { createController } from "../src/desktop/controller.ts"
 import { mainHost } from "../src/desktop/host.ts"
 import { importTuiCache, tuiDirectories } from "../src/desktop/import.ts"
@@ -144,6 +146,46 @@ beforeEach(() => {
   }
 })
 afterEach(() => { globalThis.fetch = originalFetch })
+
+test("legacy cleanup waits for the whole family, keeps work and manual links, and runs once", async () => {
+  const linear = { workspace: "acme", teams: ["WEB"] }
+  const root = session("root", 400)
+  const child = session("child", 400, "root")
+  root.time.idle = child.time.idle = 500
+  const lookup = (number) => ({
+    ...tool(), state: { status: "completed", input: { command: `gh pr view ${number} -R acme/web --json reviews` }, content: [] },
+  })
+  const messages = {
+    root: [{ type: "user", time: { created: 100 }, text: "Summarize\n\nDigest:\nFix WEB-1 and WEB-2 and WEB-3" }],
+    child: [message(200, 300, [lookup(42), lookup(43), tool()])],
+  }
+  const pulls = pullsIn([42, 43, 44].map((n) => url.replace("42", String(n))).join("\n"), 210)
+  const items = [1, 2, 3].map((n) => issueIn(`WEB-${n}`, n === 2 ? 150 : 100, linear, true))
+  const db = new Map([
+    ["chats", JSON.stringify({ byRoot: { root: { pulls, touched: Date.now() } } })],
+    ["linear", JSON.stringify({ byRoot: { root: { items, touched: Date.now() } }, byKey: {}, aliases: {}, organizations: {} })],
+  ])
+  const f = fixture({ sessions: [root, child], messages, options: { linear }, db })
+  try {
+    const list = f.api.message.list
+    f.api.message.list = (input) => {
+      if (input.sessionID === "child") throw new Error("unavailable")
+      return list(input)
+    }
+    expect(await f.links.tracker.scan("root")).toBe(false)
+    expect(viewOf(f.links, "root").pulls).toHaveLength(3)
+    expect(viewOf(f.links, "root").issues).toHaveLength(3)
+    await f.links.issues.link("root", "WEB-3")
+    f.api.message.list = list
+    expect(await f.links.tracker.scan("root")).toBe(true)
+    const view = viewOf(f.links, "root")
+    expect(view.pulls.map((item) => item.number)).toEqual([42, 44])
+    expect(view.issues.map((item) => item.identifier)).toEqual(["WEB-3", "WEB-2"])
+    const calls = f.api.calls.list
+    expect(await f.links.tracker.scan("root")).toBe(true)
+    expect(f.api.calls.list).toBe(calls)
+  } finally { f.dispose() }
+})
 
 test("the shared core scans, persists and hides through a framework-free host", async () => {
   const f = fixture({ messages: { root: [message(200, 300, [tool(), { type: "text", text: "Open http://localhost:3000/app" }])] } })

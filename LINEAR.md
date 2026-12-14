@@ -8,7 +8,7 @@ Set the plugin options (TUI: `cli.json`; Desktop: the same entry in `opencode.js
 
 ```json
 {
-  "package": "opencode-links",
+  "package": "opencode-links@latest",
   "options": { "linear": { "workspace": "example", "teams": ["ENG"] } }
 }
 ```
@@ -17,7 +17,7 @@ Linear is off by default. `linear: true` tracks canonical issue URLs; the worksp
 
 ## Association
 
-- Explicit root-user task issues and recognized task-command arguments (the older `Work on this Linear …` templates and the current `Start work on the Linear issue IDs or links …` wrapper, scanned only after its `Carson's prompt:` line). Parenthesized notes may accompany ticket lists or label a request's target; incidental tickets in notes are excluded when targets are outside them. In a paragraph that carries a request without its own verb, tickets count in its first sentence, and in later sentences only when the sentence is nothing but tickets. A line naming exactly one ticket counts when that ticket opens it or follows a comma and is followed by a comma or `is` (`ENG-1, what caused…`, `…, ENG-1 is vague, research it`). Tickets after an exclusion phrase (`stay clear of`, `don't touch`, `leave … alone` and similar), up to the end of that sentence, never count on that line.
+- Explicit requests in the main chat, including `/issue-work` arguments. The standalone `Carson's prompt:` line separates the request from command instructions, regardless of their wording. Both issue and PR detection skip the `Digest:` and `Who else is on this code as this chat starts:` reports. Leading ticket lists can include notes. References in those notes and tickets after phrases such as `stay clear of` don't count as targets.
 - Confirmed successful issue creation/update/start by this chat or its subagents.
 - Issue IDs in the title or `--head` of a PR this chat or its subagents created (same proof as PR rows; the current branch only when the same command switched to it first), and in branch names this chat created (`checkout -b`, `switch -c`, `worktree add -b`, `branch <name>`) when that statement provably succeeded.
 - Manual `Link issue to this chat` using a URL or configured ID.
@@ -32,7 +32,7 @@ Use the CLI's existing authentication through bounded `linear api` argument-arra
 
 Store organization/issue UUID identity and identifier aliases. In Desktop, Electron main runs all CLI reads; windows never do. Team moves, enrichment and reopen must not undo dismissal. Issues follow the shared view-first cadence in `AGENTS.md`: entry re-reads rows older than 15 seconds; active rows refresh every 60 seconds after a change and 120 seconds when quiet (an explicit `refresh` caps both); completed/canceled/duplicate rows every 10 minutes because they can reopen; background chats only ride along on foreground requests. Every non-dismissed issue of a watched, focused chat refreshes, not only the five shown. A detected update re-reads after the command succeeds; a PR state change re-reads the chat's issues at +3 s and +15 s, stopping once the issue is done. Shared claims dedupe concurrent reads; failures back off without removing cached rows.
 
-One history pass serves PRs and tickets. Versioned checkpoints migrate older chats; root user requests appear before deep child history. Request detection has its own version, so request-only fixes replay root user messages without rescanning assistant or child transcripts. Successful chunks persist independently. Blur/unmount cancels remaining work.
+One history pass serves PRs and tickets. Versioned checkpoints let request-only changes replay just the main chat's user messages. To clean up old associations, the plugin checks for supporting actions across the chat and its subagents before removing a link. A legacy issue must match the old detector and the exact message timestamp. Successful chunks persist independently. Blur or unmount cancels remaining work.
 
 On October 8, 2026, the large 249-child real chat's first legacy-cache backfill read about 239 MB in 18 seconds through the CLI-backed probe; a subsequent warm scan read about 0.56 MB in 0.32 seconds. These are API transport measurements, not frame-latency benchmarks. The first scan's cost is a known tradeoff for historical recovery, not repeated focus work.
 

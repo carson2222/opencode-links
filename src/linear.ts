@@ -1,5 +1,6 @@
 import { execCli } from "./cli.ts"
 import { createdPulls } from "./pulls.ts"
+import { legacyRequest, request } from "./request.ts"
 import { andToEnd, commandIndex, controls, echoText, exitUnknown, invocation, literal, literalPrefix, literals, overrides, replays, shellStatements, type Statement } from "./shell.ts"
 import type { Issue as IssueSchema, IssueInfo as IssueInfoSchema, Problem } from "./schema.ts"
 
@@ -67,27 +68,18 @@ function issue(workspace: string, identifier: string, url: string, created: numb
 }
 
 export function issuesInUser(text: string, created: number, options: LinearOptions): Issue[] {
-  if (/^\s*(?:You are a subagent spawned by another session\.|Instructions from:|<skill_content\b|<system-reminder\b|#\s*(?:Checkpoint|Compaction|Conversation summary|Summary)\b)/i.test(text)) return []
-  const legacy = /^(?:Work on this Linear ticket\.|Work on this Linear issue or more at once\.)\n/.test(text)
-  const current = /^Start work on the Linear issue IDs or links and any extra notes below\./.test(text)
-    ? /\n[\t ]*\nCarson's prompt:[\t ]*(?:\n|$)/.exec(text) : null
-  const template = legacy || current !== null
-  if (legacy) {
-    const end = [...text.matchAll(/Merging stays mine\.|or extent future issues\.|group stuff in one pr per repo etc\./g)].at(-1)
-    const after = end ? end.index + end[0].length : 0
-    const boundary = /^[\t ]*\n(?:[\t ]*\n)+/.exec(text.slice(after))
-    if (!end || !boundary || !/Read the (?:ticket|issue), its comments and the code it touches\./.test(text.slice(0, after))) return []
-    text = text.slice(after + boundary[0].length)
-  }
-  if (current) text = text.slice(current.index + current[0].length).replace(/^(?:[\t ]*\n)+/, "")
-  const bare = text
-    .replace(/<(skill_content|system-reminder|checkpoint|conversation-checkpoint|tool_output)\b[^>]*>[\s\S]*?(?:<\/\1>|$)/gi, "")
-    .replace(/```[^\n]*\n[\s\S]*?(?:```|$)|~~~[^\n]*\n[\s\S]*?(?:~~~|$)/g, "")
-    .replace(/`[^`\n]*`|"[^"\n]*"|'[^'\n]*'|“[^”\n]*”|‘[^’\n]*’/g, "")
+  return requestedIssues(request(text), created, options)
+}
+
+export function legacyIssuesInUser(text: string, created: number, options: LinearOptions): Issue[] {
+  return requestedIssues(legacyRequest(text), created, options, true)
+}
+
+function requestedIssues({ text, task }: ReturnType<typeof request>, created: number, options: LinearOptions, legacy = false): Issue[] {
   const found: Issue[] = []
-  let intent = template
+  let intent = task
   let pasted = false
-  for (const line of bare.split("\n")) {
+  for (let [index, line] of text.split("\n").entries()) {
     if (!line.trim()) {
       intent = false
       continue
@@ -101,7 +93,9 @@ export function issuesInUser(text: string, created: number, options: LinearOptio
     const prose = line.replace(CANDIDATE, "")
     if (/\b(?:example|e\.g\.|previous|previously|already|prior|earlier|deferred|later|not (?:working|work)|don't|do not|log|checkpoint|summary|reference|context|mentioned|branch|title)\b/i.test(prose)) {
       intent = false
-      continue
+      if (legacy || !task || index !== 0) continue
+      line = taskArguments(line)
+      if (!line) continue
     }
     const explicit = /\b(?:work on|implement|fix|execute|handle|take on|start|link|task|targets?|core|same-pass cleanup)\b/i.test(line)
     const { targets, onlyTargets } = requestedIn(line, explicit || intent)
@@ -111,14 +105,26 @@ export function issuesInUser(text: string, created: number, options: LinearOptio
     const chosen = explicit || onlyTargets ? targets : intent ? leadingIn(line) : addressedIn(line)
     if (!chosen.length && !explicit && !onlyTargets && !intent) continue
     if (!targets.length && !/\b(?:issues?|tickets?|targets?|tasks?)\b/i.test(line)) intent = false
-    const excluded = excludedIn(line)
+    const excluded = legacy ? undefined : excludedIn(line)
     for (const target of chosen) {
-      if (excluded.has(target)) continue
+      if (excluded?.has(target)) continue
       const foundIssue = issueIn(target, created, options, true)
       if (foundIssue) found.push(foundIssue)
     }
   }
   return mergeIssues([], found)
+}
+
+function taskArguments(line: string) {
+  let end = 0
+  for (const match of line.matchAll(CANDIDATE)) {
+    if (line.slice(end, match.index).replace(/[\s,+&]|\band\b/gi, "")) break
+    end = match.index + trimTarget(match[0]).length
+  }
+  const notes = line.slice(end).replace(CANDIDATE, "#")
+  if (/^[\s,.:;(-]*(?:is\s+)?(?:already|later|deferred|example|reference|context)\b/i.test(notes)) return ""
+  if (/\b(?:don['’]?t|not|never) (?:work(?:ing)?|touch|fix|implement|start|handle)\b(?!\s+(?:on\s+)?#)/i.test(notes)) return ""
+  return line.slice(0, end)
 }
 
 function excludedIn(line: string): Set<string> {

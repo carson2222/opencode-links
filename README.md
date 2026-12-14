@@ -22,7 +22,7 @@ Add the plugin to `~/.config/opencode/opencode.json`. This turns it on in Deskto
 
 ```json
 {
-  "plugins": ["opencode-links"]
+  "plugins": ["opencode-links@latest"]
 }
 ```
 
@@ -32,14 +32,14 @@ The terminal reads plugin options only from `~/.config/opencode/cli.json`. To se
 {
   "plugins": [
     {
-      "package": "opencode-links",
+      "package": "opencode-links@latest",
       "options": { "linear": { "workspace": "acme", "teams": ["ENG"] } }
     }
   ]
 }
 ```
 
-You need OpenCode 2.0.24 or newer (Desktop: 2.2.0 or newer) and a signed-in [GitHub CLI](https://cli.github.com). For Linear, also install the [Linear CLI](https://github.com/schpet/linear-cli) and sign in. OpenCode checks for plugin updates once a day.
+You need OpenCode 2.0.24 or newer (Desktop: 2.2.0 or newer) and a signed-in [GitHub CLI](https://cli.github.com). For Linear, also install the [Linear CLI](https://github.com/schpet/linear-cli) and sign in. Use `opencode-links@latest` in both files for [automatic updates](https://opencode.ai/docs/plugins#manage). With the bare name, run `opencode plugin update opencode-links` to update.
 
 ## Options
 
@@ -55,9 +55,11 @@ You need OpenCode 2.0.24 or newer (Desktop: 2.2.0 or newer) and a signed-in [Git
 
 Detection is strict. It would rather miss a link than show one the chat didn't produce.
 
-- **Pull requests** the chat or its subagents created with `gh pr create` or acted on (`merge`, `close`, `ready`, `reopen`, `edit`, `comment`, `review`, `checkout`), PRs the chat itself watched with `gh pr checks` or a `gh pr view --json` status read, plus PR links you paste. A subagent only looking up a PR doesn't add it.
-- **Linear issues** you ask the chat to work on, and issues it created, updated or started. Mentions, searches, comments and issues you tell it to stay clear of don't count. **Link issue to this chat** in the command palette adds one by hand.
+- **Pull requests** you link directly, the main chat checks with `gh pr checks`, or the chat or its subagents create, merge, close, mark ready, reopen, edit, comment on, review or check out. Pasting a list of PRs with descriptions doesn't add the whole list. Looking up a PR with `gh pr view` doesn't add it either.
+- **Linear issues** you ask the chat to work on, issues it creates, updates or starts, and issues named on branches or PRs it creates. Your requests come first. Within each group, work in progress comes before backlog and finished issues. **Link issue to this chat** in the command palette adds one by hand.
 - **Local pages**: `localhost`, `127.x`, `[::1]` and `*.localhost` URLs the agent wrote in a reply, and dev servers it started.
+
+Command digests and reports about other people's work don't count. When you open an older chat, the plugin checks its history once for links added by the old rules. It keeps links it can't trace.
 
 Hover a row and click `×` to hide it in this chat. **Restore hidden links** in the command palette brings them back. Desktop shows links as chips in the chat's title row; `+N` opens the full list.
 
