@@ -255,7 +255,7 @@ export function launched(metadata: Readonly<Record<string, unknown>> | undefined
 }
 
 export function pullsInUser(text: string, created: number): Pull[] {
-  const prompt = request(text).text
+  const prompt = request(text, PULL_URL).text
   const inventory = (prompt.match(INVENTORY)?.length ?? 0) > 1
   return legacyPullsInUser(inventory ? prompt.replace(INVENTORY, "") : prompt, created)
 }

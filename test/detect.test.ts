@@ -138,6 +138,11 @@ describe("status invalidation shares the parser", () => {
 describe("PRs the user pastes", () => {
   const url = "https://github.com/acme/web/pull/"
 
+  test("keeps individually quoted PR URLs but skips quoted instructions and inventories", () => {
+    const text = `Check \`${url}1\` and "${url}2/files". 'Review ${url}3'\n"${url}4" — merged\n\`${url}5\` — closed`
+    expect(pullsInUser(text, 5).map((pull) => pull.number)).toEqual([1, 2])
+  })
+
   test("keeps direct lists and a single annotated link", () => {
     const text = `${url}1\n- ${url}2\n3. ${url}3 — check this`
     expect(pullsInUser(text, 5).map((pull) => pull.number)).toEqual([1, 2, 3])

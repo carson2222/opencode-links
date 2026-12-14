@@ -22,13 +22,16 @@ export function legacyRequest(text: string) {
   return { text: bare, task: older !== undefined || current !== null }
 }
 
-export function request(text: string): { text: string; task: boolean } {
+export function request(text: string, keepQuoted?: RegExp): { text: string; task: boolean } {
   if (NON_REQUEST.test(text)) return { text: "", task: false }
   const body = text.replace(FENCES, "").replace(XML, "")
     .replace(/<([a-z][\w-]*)(?:\s[^>]*)?>[\s\S]*?<\/\1>/gi, "")
     .replace(/^[ \t]*>.*$/gm, "")
     .split(/^(?:Digest:[ \t]*$|You are a subagent spawned by another session\.)/m, 1)[0] ?? ""
-  const clean = body.replace(/`[^`\n]*`|"[^"]*"|“[^”]*”|‘[^’]*’|(?<!\w)'(?:[^']|(?<=\w)'(?=\w))*'(?!\w)/g, "")
+  const clean = body.replace(/`[^`\n]*`|"[^"]*"|“[^”]*”|‘[^’]*’|(?<!\w)'(?:[^']|(?<=\w)'(?=\w))*'(?!\w)/g, (quoted) => {
+    const literal = quoted.slice(1, -1).trim()
+    return keepQuoted?.test(literal) ? literal : ""
+  })
   const prompt = /^Carson's prompt:[ \t]*$/m.exec(clean) ?? /^\/issue-work(?=\s|$)/.exec(clean)
   const older = olderArguments(clean)
   const args = prompt ? clean.slice(prompt.index + prompt[0].length).trimStart() : older ?? clean
