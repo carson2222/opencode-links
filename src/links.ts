@@ -10,6 +10,12 @@ import { createViewed } from "./viewed.ts"
 
 export const SHOWN_ISSUES = 5
 const NEUTRAL_AFTER = 10 * 60_000
+const ISSUE_ORDER = { started: 0, open: 1, terminal: 2 }
+
+export function issuePhase(type: string | undefined) {
+  if (type === "started") return "started"
+  return /^(completed|canceled|duplicate)$/.test(type ?? "") ? "terminal" : "open"
+}
 
 export type Options = Readonly<Record<string, unknown>>
 
@@ -25,7 +31,10 @@ export function createLinks(host: Host, options: Options) {
 
   const pulls = (rootID: string) => (show.prs ? newestFirst(tracker.pulls(rootID)) : [])
   const pages = (rootID: string) => (show.pages ? newestFirst(tracker.pages(rootID)) : [])
-  const allIssues = (rootID: string) => issues?.issues(rootID) ?? []
+  const issueRows = (rootID: string) => issues?.issues(rootID) ?? []
+  const rank = (issue: Issue) => ISSUE_ORDER[issuePhase(issues?.info(issue)?.state.type)]
+  const allIssues = (rootID: string) => issueRows(rootID).sort((a, b) =>
+    Number(b.requested) - Number(a.requested) || rank(a) - rank(b))
   const shownIssues = (rootID: string, expanded: boolean) => {
     const all = allIssues(rootID)
     return expanded ? all : all.slice(0, SHOWN_ISSUES)
@@ -59,7 +68,7 @@ export function createLinks(host: Host, options: Options) {
     rowsKey: (rootID: string) => [
       pulls(rootID).map((pull) => pull.key).join(),
       pages(rootID).map((page) => page.url).join(),
-      allIssues(rootID).map((issue) => `${issue.key}/${issue.created}`).join(),
+      issueRows(rootID).map((issue) => `${issue.key}/${issue.created}`).join(),
     ].join("\n"),
     pullHint(rootID: string) {
       const problem = tracker.problem()

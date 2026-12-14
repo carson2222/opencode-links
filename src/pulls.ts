@@ -1,11 +1,14 @@
 import type { SessionMessageInfo, ToolTextContent } from "@opencode/client"
 import type { Pull as PullSchema } from "./schema.ts"
+import { request } from "./request.ts"
 import { andToEnd, commandIndex, controls, echoOutline, executed, exitUnknown, invocation, literal, nestedCommands, opaque, overrides, pathText, replays, shellStatements, type Statement } from "./shell.ts"
 
 export type Pull = typeof PullSchema.Type
 
 const CREATE = /(?:^|[\n;&|(]|\$\()[ \t]*(?:\w+=\S*[ \t]+)*(?:\S*\/)?(?:snip[ \t]+)?gh[ \t]+pr[ \t]+create(?=[\s;&|)]|$)/
 const URL_LINE = /^[ \t]*https:\/\/([\w.-]+)\/([\w.-]+)\/([\w.-]+)\/pull\/(\d+)[ \t]*$/gm
+const PASTED = /https:\/\/([\w.-]+)\/([\w.-]+)\/([\w.-]+)\/pull\/(\d+)(?!\w)/g
+const INVENTORY = new RegExp(String.raw`^[ \t]*(?:(?:[-*+•]|\d+[.)])[ \t]+)?${PASTED.source}\S*[ \t]+(?!https:\/\/)\S.*$`, "gm")
 
 const HEREDOC = /<<-?[ \t]*(['"]?)(\w+)\1([^\n]*)\n[\s\S]*?(?:\n[ \t]*\2[ \t]*(?=\n|$)|$)/g
 const QUOTED = /\$'(?:\\.|[^'\\])*'|'[^']*'|"(?:\\.|[^"\\])*"/g
@@ -48,7 +51,7 @@ const VALUES: Record<Verb, ReadonlySet<string>> = {
 }
 const CHANGES: ReadonlySet<Verb> = new Set(["merge", "close", "ready", "reopen", "edit", "comment", "review"])
 const WORK: ReadonlySet<Verb> = new Set([...CHANGES, "checkout"])
-const STATUS = /\b(?:statusCheckRollup|reviewDecision|mergeStateStatus|reviews|latestReviews|reviewRequests)\b/
+const LEGACY_STATUS = /\b(?:statusCheckRollup|reviewDecision|mergeStateStatus|reviews|latestReviews|reviewRequests)\b/
 const BULK = 3
 const NO_URL = /^(?:--web|--dry-run|-[^-]*w)$/
 const TRUNCATED = /^\[showing lines \d+-\d+ of \d+; full output saved to /m
@@ -146,29 +149,30 @@ export function pullChanges(command: string): PullTarget[] {
 }
 
 export function pullsWorked(command: string, created: number, place: Place = {}): Pull[] {
+  return issuedPulls(command, created, place, "current")
+}
+
+type Detection = "current" | "legacyReads"
+
+function issuedPulls(command: string, created: number, place: Place, mode: Detection): Pull[] {
   const { pulls } = pullCommands(command, place, true)
-  const watched = pulls.filter(monitoring)
-  const monitors = new Set(watched.map((pull) => {
-    const target = resolveTarget(pull.target, pull.cwd, place.locate)
-    return target ? keyOf(target) : `${pull.at}:${pull.stage}`
-  })).size
+  const watched = new Set<string>()
   const uses = pulls.flatMap((pull) => {
-    if (pull.help || pull.statement.binding) return []
-    const work = WORK.has(pull.verb)
-    if (!work && (place.child || !monitoring(pull))) return []
+    const work = mode === "current" && WORK.has(pull.verb)
+    const read = mode === "legacyReads"
+      ? pull.verb === "checks" || (pull.verb === "view" && LEGACY_STATUS.test(pull.json ?? ""))
+      : !place.child && pull.verb === "checks"
+    if (!work && !(read && pull.visible && pull.stage === 0)) return []
     const target = resolveTarget(pull.target, pull.cwd, place.locate)
-    return target ? [{ target, work }] : []
+    if (read) watched.add(target ? keyOf(target) : `${pull.at}:${pull.stage}`)
+    return target && !pull.help && !pull.statement.binding ? [{ target, work }] : []
   })
-  return mergePulls([], uses.filter((use) => use.work || monitors <= BULK).map((use) => toPull(use.target, created)))
+  return mergePulls([], uses.filter((use) => use.work || watched.size <= BULK).map((use) => toPull(use.target, created)))
 }
 
 function replayFree(command: string, statements: readonly Statement[], own: ReadonlySet<number>) {
   const nested = nestedCommands(command).every((body) => shellStatements(body)?.statements.every((statement) => !replays(statement)) ?? false)
   return statements.every((statement, index) => own.has(index) || !replays(statement) || (nested && echoOutline(statement)))
-}
-
-function monitoring(pull: PullCommand) {
-  return (pull.verb === "checks" || (pull.verb === "view" && STATUS.test(pull.json ?? ""))) && pull.visible && pull.stage === 0
 }
 
 function resolveTarget(target: PullTarget, cwd: string | undefined, locate: Locate | undefined) {
@@ -222,15 +226,28 @@ export function createdPulls(command: string, output: string, exit: unknown, cre
 }
 
 export function pullsFromMessage(message: SessionMessageInfo, place: Place = {}): Pull[] {
+  return messagePulls(message, place)
+}
+
+function messagePulls(message: SessionMessageInfo, place: Place, saved?: ReadonlyMap<string, number>): Pull[] {
   if (message.type !== "assistant") return []
   return message.content.flatMap((part) => {
     if (part.type !== "tool" || part.name !== "shell" || (part.state.status !== "completed" && part.state.status !== "error")) return []
+    if (part.state.status === "error" && !launched(part.state.metadata)) return []
     const { command, workdir } = part.state.input
     if (typeof command !== "string") return []
     const cwd = typeof workdir === "string" && workdir ? moveTo(place.cwd, workdir) : place.cwd
-    if (part.state.status === "error") return launched(part.state.metadata) ? pullsWorked(command, part.time.created, { ...place, cwd }) : []
+    if (saved) return issuedPulls(command, part.time.created, { ...place, cwd }, "legacyReads").filter((pull) => {
+      const time = saved.get(pull.key)
+      return time !== undefined && (time === part.time.created || time === part.time.ran)
+    })
+    if (part.state.status === "error") return pullsWorked(command, part.time.created, { ...place, cwd })
     return pullsFromTool(command, outputText(part.state.content), part.state.metadata?.exit, part.time.created, { ...place, cwd })
   })
+}
+
+export function legacyPullsFromMessage(message: SessionMessageInfo, place: Place, saved: ReadonlyMap<string, number>) {
+  return messagePulls(message, place, saved)
 }
 
 export function launched(metadata: Readonly<Record<string, unknown>> | undefined): boolean {
@@ -238,7 +255,13 @@ export function launched(metadata: Readonly<Record<string, unknown>> | undefined
 }
 
 export function pullsInUser(text: string, created: number): Pull[] {
-  return mergePulls([], [...text.matchAll(/https:\/\/([\w.-]+)\/([\w.-]+)\/([\w.-]+)\/pull\/(\d+)(?!\w)/g)].map(([, host = "", owner = "", repo = "", number = ""]) =>
+  const prompt = request(text, PULL_URL).text
+  const inventory = (prompt.match(INVENTORY)?.length ?? 0) > 1
+  return legacyPullsInUser(inventory ? prompt.replace(INVENTORY, "") : prompt, created)
+}
+
+export function legacyPullsInUser(text: string, created: number): Pull[] {
+  return mergePulls([], [...text.matchAll(PASTED)].map(([, host = "", owner = "", repo = "", number = ""]) =>
     toPull({ host: host.toLowerCase(), owner: owner.toLowerCase(), repo: repo.toLowerCase(), number: Number(number) }, created)))
 }
 

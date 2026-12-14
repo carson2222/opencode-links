@@ -27,17 +27,21 @@ const keys = (chips: ReturnType<typeof glance>) => chips.map((chip) => chip.key)
 
 test("in-flight work outranks settled work", () => {
   const chips = glance(view({
-    issues: [issue("REQ-1", true, "started"), issue("REQ-2", true, "completed"), issue("OTH-1", false, "started"), issue("OTH-2", false, "completed"), issue("OTH-3", false)],
+    issues: [
+      issue("REQ-3", true, "backlog"), issue("REQ-1", true, "started"), issue("REQ-2", true, "completed"),
+      issue("OTH-3", false, "backlog"), issue("OTH-1", false, "started"), issue("OTH-2", false, "completed"),
+    ],
     pulls: [pull(9, "closed"), pull(8, "merged"), pull(7, "open"), pull(6, "draft"), pull(5, "unknown")],
     pages: [page("localhost:3000"), page("localhost:4000", true)],
   }))
   expect(keys(chips)).toEqual([
-    "REQ-1",
+    "REQ-1", "REQ-3",
     "acme/web#7", "acme/web#6", "acme/web#5",
     "http://localhost:3000",
+    "OTH-1",
     "REQ-2",
     "acme/web#8",
-    "OTH-1", "OTH-3",
+    "OTH-3",
     "http://localhost:4000",
     "acme/web#9",
     "OTH-2",

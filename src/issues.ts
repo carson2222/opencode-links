@@ -1,6 +1,6 @@
 import type { Host } from "./host.ts"
 import {
-  fetchIssues, issueIn, issuesFromTool, issuesInUser, mergeIssues,
+  fetchIssues, issueIn, issuesFromTool, issuesInUser, legacyIssuesInUser, mergeIssues,
   type Issue, type IssueInfo, type LinearOptions,
 } from "./linear.ts"
 import { outputText } from "./pulls.ts"
@@ -28,11 +28,19 @@ export function createIssues(
     })
   }
 
+  function isHidden(rootID: string, item: Issue) {
+    const value = info(item)
+    return hidden.contains(rootID, value ? [item.key, value.key, ...aliases(value)] : [item.key])
+  }
+
   async function save(rootID: string, found: readonly Issue[]) {
     if (abort.signal.aborted || (found.length === 0 && !store.value.byRoot[rootID])) return
     const now = Date.now()
     await store.update((draft) => {
-      draft.byRoot[rootID] = { items: mergeIssues(draft.byRoot[rootID]?.items ?? [], found), touched: now }
+      const items = mergeIssues(draft.byRoot[rootID]?.items ?? [], found)
+      const confirmed = new Set(found.map((issue) => issue.key))
+      for (const item of items) if (confirmed.has(item.key)) item.reviewed = true
+      draft.byRoot[rootID] = { items, touched: now }
       for (const [id, entry] of Object.entries(draft.byRoot))
         if (now - entry.touched > FORGET) delete draft.byRoot[id]
     })
@@ -76,7 +84,27 @@ export function createIssues(
 
   const extension: Extension<Issue> = {
     version: 6,
-    userVersion: 6,
+    userVersion: 7,
+    repair(rootID) {
+      const candidates = store.value.byRoot[rootID]?.items.filter((issue) => issue.requested && !issue.reviewed)
+      if (!candidates?.length) return
+      const saved = new Map(candidates.map((issue) => [issue.key, issue.created]))
+      const stale = new Set<string>()
+      return {
+        user(text, created) {
+          for (const issue of legacyIssuesInUser(text, created, options))
+            if (saved.get(issue.key) === created) stale.add(issue.key)
+        },
+        pending: () => Boolean(store.value.byRoot[rootID]?.items.some((item) => !item.reviewed && stale.has(item.key))),
+        finish: (complete) => store.update((draft) => {
+          const entry = draft.byRoot[rootID]
+          if (!entry) return
+          if (complete) entry.items = entry.items.filter((item) => item.reviewed || !stale.has(item.key)
+            || saved.get(item.key) !== item.created || isHidden(rootID, item))
+          for (const item of entry.items) item.reviewed = true
+        }),
+      }
+    },
     user: (text, created) => issuesInUser(text, created, options),
     assistant: (message) => message.type !== "assistant" ? [] : message.content.flatMap((part) => {
       if (part.type !== "tool" || part.name !== "shell" || part.state.status !== "completed") return []
@@ -95,9 +123,8 @@ export function createIssues(
   function issues(rootID: string) {
     const found: Issue[] = []
     for (const item of store.value.byRoot[rootID]?.items ?? []) {
+      if (isHidden(rootID, item)) continue
       const value = info(item)
-      const keys = value ? [item.key, value.key, ...aliases(value)] : [item.key]
-      if (hidden.contains(rootID, keys)) continue
       found.push(value ? { ...item, key: value.key, identifier: value.identifier, url: value.url } : item)
     }
     return mergeIssues([], found)

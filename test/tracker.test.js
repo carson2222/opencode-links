@@ -1,5 +1,6 @@
 import { expect, setSystemTime, test } from "bun:test"
 import { createTracker } from "../src/tracker.ts"
+import { pullsIn } from "../src/pulls.ts"
 import { tuiHost } from "../src/tui-host.ts"
 
 const url = "https://github.com/acme/web/pull/42"
@@ -165,6 +166,25 @@ test("a legacy cache is rescanned once without losing links", async () => {
     await f.tracker.scan("root")
     expect(f.tracker.pulls("root")).toHaveLength(1)
   } finally { f.tracker.dispose() }
+})
+
+test("first inbox links predate delivery, but missing child history and dismissals keep their rows", async () => {
+  const [pull] = pullsIn(url, 90)
+  const messages = { root: [{ type: "user", time: { created: 100 }, text: `Summary\nDigest:\n${url}` }] }
+  for (const mode of ["complete", "missing", "hidden"]) {
+    const checkpoints = mode === "missing" ? { child: 200 } : {}
+    const shared = new Map([["chats", { byRoot: { root: { pulls: [pull], checkpoints, touched: Date.now() } } }]])
+    const f = fixture([session("root", 200)], messages, shared)
+    try {
+      if (mode === "hidden") await f.tracker.dismiss("root", pull.key)
+      expect(await f.tracker.scan("root")).toBe(true)
+      if (mode === "hidden") {
+        expect(f.tracker.pulls("root")).toEqual([])
+        await f.tracker.restore("root")
+      }
+      expect(f.tracker.pulls("root").map((row) => row.key)).toEqual(mode === "complete" ? [] : [pull.key])
+    } finally { f.tracker.dispose() }
+  }
 })
 
 test("live events persist links without querying GitHub or probing local servers", async () => {
@@ -665,7 +685,7 @@ test("page detector backfill replays only root replies once without resetting ot
   const child = session("child", 400, "root")
   child.time.idle = 500
   const checkpoint = { mark: 400, idle: 500, pullsVersion: 4, extraMark: 400, extraIdle: 500, version: 2 }
-  const existing = { key: "github.com/acme/web#42", url, host: "github.com", owner: "acme", repo: "web", number: 42, created: 200 }
+  const existing = { key: "github.com/acme/web#42", url, host: "github.com", owner: "acme", repo: "web", number: 42, created: 200, reviewed: true }
   const shared = new Map([["chats", { byRoot: { root: {
     pulls: [existing], pages: [], checkpoints: { root: { ...checkpoint, pagesVersion: 1 }, child: { ...checkpoint } },
     userCheckpoint: { mark: 400, idle: 500, version: 2 }, pullsUserCheckpoint: { mark: 400, idle: 500, version: 1 }, touched: Date.now(),
@@ -841,13 +861,17 @@ const shell = (command, text, exit = 0, created = 210) => ({
 })
 const banner = "  -> https://web-1.shop.localhost\n- Local:         http://localhost:4795\n"
 
-test("history adds worked PRs, root-monitored PRs, root server banners and root-user PR links", async () => {
+test("history adds worked PRs, root checks, root server banners and root-user PR links, but skips status lookups", async () => {
   const root = session("root", 400)
   const child = session("child", 400, "root")
   const f = fixture([root, child], {
     root: [
       { type: "user", time: { created: 100 }, text: "check https://github.com/acme/backend/pull/867 please" },
-      message(200, 300, [shell("tail -20 /tmp/dev.log", banner), shell("gh pr checks 733 -R acme/backend", "ci pass")]),
+      message(200, 300, [
+        shell("tail -20 /tmp/dev.log", banner),
+        shell("gh pr checks 733 -R acme/backend", "ci pass"),
+        shell("gh pr view 734 -R acme/backend --json statusCheckRollup", "{}"),
+      ]),
       message(100, 150, [shell("pnpm dev > /tmp/dev.log 2>&1 &", "")]),
     ],
     child: [
@@ -895,7 +919,7 @@ test("widened detectors backfill settled chats once and keep dismissals", async 
   } finally { f.tracker.dispose() }
 })
 
-test("live work, root monitoring, banners and pasted PRs persist in the root chat", async () => {
+test("live work, root checks, banners and direct PR links persist in the root chat, but pasted inventories do not", async () => {
   const f = fixture([session("root", 400), session("child", 400, "root")], {})
   const run = (id, sessionID, name, input, text, exit = 0) => {
     f.emit("session.tool.input.started", { data: { id, sessionID, name } })
@@ -911,7 +935,8 @@ test("live work, root monitoring, banners and pasted PRs persist in the root cha
     for (let index = 0; index < 20; index++) await Bun.sleep(0)
     run("c", "root", "read", { path: "/tmp/dev.log" }, "1: - Local:   http://localhost:4000")
     run("d", "root", "shell", { command: "true || gh pr create; echo https://github.com/acme/web/pull/1" }, "https://github.com/acme/web/pull/1", 1)
-    f.emit("session.inbox.enqueued", { created: 400, data: { sessionID: "root", item: { type: "user", payload: { text: "https://github.com/acme/api/pull/3" } } } })
+    const text = "https://github.com/acme/api/pull/3\n- https://github.com/acme/api/pull/5 — merged\n- https://github.com/acme/api/pull/6 — closed"
+    f.emit("session.inbox.enqueued", { created: 400, data: { sessionID: "root", item: { type: "user", payload: { text } } } })
     f.emit("session.inbox.enqueued", { created: 401, data: { sessionID: "child", item: { type: "user", payload: { text: "https://github.com/acme/api/pull/4" } } } })
     for (let index = 0; index < 20; index++) await Bun.sleep(0)
     expect(f.tracker.pulls("root").map((pull) => pull.key).sort()).toEqual(["github.com/acme/api#3", "github.com/acme/web#9"])

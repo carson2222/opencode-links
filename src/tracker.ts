@@ -2,7 +2,7 @@ import type { SessionInfo } from "@opencode/client"
 import { isDeepStrictEqual } from "node:util"
 import { bannersIn, mergePages, pageEvidence, pageSources, pagesIn, probe, serverLogs, type Liveness, type Page, type ToolCall } from "./pages.ts"
 import { fetchStatuses, type State } from "./github.ts"
-import { launched, mergePulls, moveTo, outputText, pullChanges, pullsFromMessage, pullsFromTool, pullsInUser, pullsWorked, targets, type Place, type Pull } from "./pulls.ts"
+import { launched, legacyPullsFromMessage, legacyPullsInUser, mergePulls, moveTo, outputText, pullChanges, pullsFromMessage, pullsFromTool, pullsInUser, pullsWorked, targets, type Place, type Pull } from "./pulls.ts"
 import { repoAt } from "./remote.ts"
 import { createHidden, type Hidden } from "./hidden.ts"
 import { createRefresher, type RefreshOptions } from "./provider.ts"
@@ -14,6 +14,7 @@ import type { Chat as ChatSchema, Checkpoint as CheckpointSchema } from "./schem
 
 type Checkpoint = typeof CheckpointSchema.Type
 type Chat = typeof ChatSchema.Type
+type Repair = { saved: Map<string, number>; stale: Set<string> }
 
 const FIRST_PAGE = 10
 const PAGE = 100
@@ -30,6 +31,12 @@ const PAGES_VERSION = 4
 const LOGS = 50
 const PULLS_VERSION = 4
 const PULLS_USER_VERSION = 1
+
+function storedPulls(previous: readonly Pull[], found: Pull[]) {
+  if (!found.length) return [...previous]
+  const confirmed = new Set(found.map((pull) => pull.key))
+  return mergePulls(previous, found).map((pull) => confirmed.has(pull.key) ? { ...pull, reviewed: true } : pull)
+}
 
 export function createTracker<Reference = never>(
   host: Host,
@@ -72,7 +79,7 @@ export function createTracker<Reference = never>(
     void rootOf(sessionID).then((rootID) => { pending.add(rootID) }, () => { unresolved = Date.now() })
   }
 
-  async function scanSession(session: SessionInfo, since: number, extraSince: number, pagesSince: number | undefined, signal: AbortSignal) {
+  async function scanSession(session: SessionInfo, since: number, extraSince: number, pagesSince: number | undefined, signal: AbortSignal, legacy?: Repair) {
     const found: Pull[] = []
     const pages: Page[] = []
     const logs: string[] = []
@@ -100,6 +107,7 @@ export function createTracker<Reference = never>(
         extraMark = Math.max(extraMark, created)
         if (message.type === "assistant" && message.time.completed === undefined) floor = Math.min(floor, created - 1)
         if (created >= since) found.push(...pullsFromMessage(message, placeOf(session)))
+        if (legacy) for (const pull of legacyPullsFromMessage(message, placeOf(session), legacy.saved)) legacy.stale.add(pull.key)
         if (created >= extraSince && extension) extra.push(...extension.assistant(message))
         if (pagesSince !== undefined && created >= pagesSince) {
           const sources = pageSources(message, session.location?.directory)
@@ -160,7 +168,14 @@ export function createTracker<Reference = never>(
     if (signal.aborted) return
     if (chatStore.value.byRoot[rootID]) await saveProgress(rootID, [], [], {})
     await extension?.save(rootID, [])
-    if (!signal.aborted) await scanUsers(root, signal)
+    if (signal.aborted) return
+    const old = chatStore.value.byRoot[rootID]?.pulls.filter((pull) => !pull.reviewed)
+    let legacy = old?.length ? { saved: new Map(old.map((pull) => [pull.key, pull.created])), stale: new Set<string>() } : undefined
+    const repair = extension?.repair?.(rootID)
+    await scanUsers(root, signal, legacy, repair?.user)
+    if (signal.aborted) return
+    if (legacy && !chatStore.value.byRoot[rootID]?.pulls.some((pull) => !pull.reviewed)) legacy = undefined
+    const checkIssues = repair?.pending()
     const sessions = [root, ...(await descendantsOf(rootID, signal))]
     let failed = false
     for (let start = 0; start < sessions.length; start += 4) {
@@ -171,14 +186,14 @@ export function createTracker<Reference = never>(
           const mark = typeof previous === "number" ? previous : previous?.mark ?? 0
           const idle = session.time.idle
           const settled = idle !== undefined && idle >= session.time.updated
-          const current = !extension || (typeof previous === "object" && previous.version === extension.version)
+          const current = !extension || (!checkIssues && typeof previous === "object" && previous.version === extension.version)
           const withPages = session.id === rootID
           const pagesCurrent = !withPages || (typeof previous === "object" && previous.pagesVersion === PAGES_VERSION)
-          const pullsCurrent = typeof previous === "object" && previous.pullsVersion === PULLS_VERSION
+          const pullsCurrent = !legacy && typeof previous === "object" && previous.pullsVersion === PULLS_VERSION
           if (typeof previous === "object" && settled && previous.idle === idle && current && pagesCurrent && pullsCurrent && (!extension || previous.extraIdle === idle)) return undefined
           const since = pullsCurrent ? mark : 0
           const extraSince = extension && typeof previous === "object" && current ? previous.extraMark ?? 0 : extension ? 0 : since
-          const result = await scanSession(session, since, extraSince, withPages ? pagesCurrent ? mark : 0 : undefined, signal)
+          const result = await scanSession(session, since, extraSince, withPages ? pagesCurrent ? mark : 0 : undefined, signal, legacy)
           return { sessionID: session.id, idle: settled ? idle : undefined, pagesVersion: withPages ? PAGES_VERSION : undefined, ...result }
         }),
       )
@@ -209,9 +224,20 @@ export function createTracker<Reference = never>(
       if (Object.keys(checkpoints).length > 0) await saveProgress(rootID, found, pages, checkpoints, {}, logs)
     }
     if (failed) throw new Error("History read failed")
+    if (signal.aborted) return
+    if (!legacy && !repair) return
+    const seen = new Set(sessions.map((session) => session.id))
+    const complete = Object.keys(chatStore.value.byRoot[rootID]?.checkpoints ?? {}).every((id) => seen.has(id))
+    await repair?.finish(complete)
+    if (legacy && !signal.aborted) await saveChat(rootID, (previous, touched) => ({
+      ...previous, touched,
+      pulls: (previous?.pulls ?? []).filter((pull) => !complete || pull.reviewed || !legacy.stale.has(pull.key)
+        || legacy.saved.get(pull.key) !== pull.created || hidden.contains(rootID, [pull.key]))
+        .map((pull) => pull.reviewed ? pull : { ...pull, reviewed: true }),
+    }))
   }
 
-  async function scanUsers(root: SessionInfo, signal: AbortSignal) {
+  async function scanUsers(root: SessionInfo, signal: AbortSignal, legacy?: Repair, review?: (text: string, created: number) => void) {
     const chat = chatStore.value.byRoot[root.id]
     const idle = root.time.idle
     const settled = idle !== undefined && idle >= root.time.updated
@@ -219,13 +245,14 @@ export function createTracker<Reference = never>(
       const current = previous?.version === version
       return { version, since: current ? previous.mark : 0, done: current && settled && previous.idle === idle }
     }
-    const linear = extension ? stream(chat?.userCheckpoint, extension.userVersion ?? extension.version) : undefined
-    const pulls = stream(chat?.pullsUserCheckpoint, PULLS_USER_VERSION)
+    const linear = extension ? stream(review ? undefined : chat?.userCheckpoint, extension.userVersion ?? extension.version) : undefined
+    const pulls = stream(legacy ? undefined : chat?.pullsUserCheckpoint, PULLS_USER_VERSION)
     const readLinear = linear !== undefined && !linear.done
     if (!readLinear && pulls.done) return
     const since = Math.min(readLinear ? linear.since : Number.POSITIVE_INFINITY, pulls.done ? Number.POSITIVE_INFINITY : pulls.since)
     let cursor: string | undefined
     let mark = since
+    let first: { text: string; created: number } | undefined
     while (!signal.aborted) {
       const page = await host.client().message.list({
         sessionID: root.id, type: "user", limit: RECENT, ...(cursor ? { cursor } : { order: "desc" }),
@@ -237,6 +264,12 @@ export function createTracker<Reference = never>(
         if (message.time.created < since || message.time.created < root.time.created) { done = true; break }
         mark = Math.max(mark, message.time.created)
         if (message.type !== "user") continue
+        review?.(message.text, message.time.created)
+        if (legacy) {
+          first = { text: message.text, created: message.time.created }
+          for (const pull of legacyPullsInUser(message.text, message.time.created))
+            if (legacy.saved.get(pull.key) === pull.created) legacy.stale.add(pull.key)
+        }
         if (readLinear && extension && message.time.created >= linear.since) found.push(...extension.user(message.text, message.time.created))
         if (!pulls.done && message.time.created >= pulls.since) requested.push(...pullsInUser(message.text, message.time.created))
       }
@@ -247,6 +280,11 @@ export function createTracker<Reference = never>(
       if (done || !cursor || page.data.length === 0) break
     }
     if (signal.aborted) return
+    // Live inbox events precede delivery. Only the first request has no earlier chat work to confuse with it.
+    if (legacy && first) for (const pull of legacyPullsInUser(first.text, first.created)) {
+      const saved = legacy.saved.get(pull.key)
+      if (saved !== undefined && saved >= root.time.created && saved <= first.created) legacy.stale.add(pull.key)
+    }
     const checkpoint = (version: number) => ({ mark, version, idle: settled ? idle : undefined })
     await saveProgress(root.id, [], [], {}, {
       ...(readLinear ? { linear: checkpoint(linear.version) } : {}),
@@ -288,7 +326,7 @@ export function createTracker<Reference = never>(
       }
       const pullsUserCheckpoint = mergeUser(previous?.pullsUserCheckpoint, users.pulls)
       return {
-        pulls: mergePulls(previous?.pulls ?? [], found),
+        pulls: storedPulls(previous?.pulls ?? [], found),
         pages: mergePages(previous?.pages ?? [], pages),
         ...withLogs(previous?.logs, logs),
         checkpoints: merged,
@@ -424,7 +462,7 @@ export function createTracker<Reference = never>(
 
   async function record(sessionID: string, found: Pull[]) {
     const rootID = await rootOf(sessionID)
-    await saveChat(rootID, (previous, touched) => ({ ...previous, pulls: mergePulls(previous?.pulls ?? [], found), touched }))
+    await saveChat(rootID, (previous, touched) => ({ ...previous, pulls: storedPulls(previous?.pulls ?? [], found), touched }))
   }
 
   async function recordPages(sessionID: string, found: Page[], logs: readonly string[] = []) {
